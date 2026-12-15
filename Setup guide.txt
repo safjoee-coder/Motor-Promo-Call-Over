@@ -1,0 +1,64 @@
+MOTOR PROMO GIVEAWAYS: SETUP GUIDE
+
+You need a Google account to set this up. Branch staff need only the web link and an access code.
+Allow about 15 minutes.
+
+
+1. CREATE THE SPREADSHEET
+   - Go to sheets.google.com and create a blank spreadsheet. Name it "Motor promo giveaways".
+   - Use an account that will stay with the company, because this account owns all the records.
+   - Choose Extensions > Apps Script. A code editor opens in a new tab.
+
+2. ADD THE TWO FILES
+   - In the editor, open Code.gs and delete what is there. Paste in everything from "Code.gs.txt".
+   - Click + next to Files, choose HTML and name it exactly: Index
+     (Google adds .html itself.)
+   - Delete what is there and paste in everything from "Index.html.txt".
+   - Click the Save icon.
+   - Choose Project Settings (the gear icon) and set the time zone to Accra.
+
+3. CREATE THE TABS AND ACCESS CODES
+   - Go back to the spreadsheet and reload the page. A "Motor promo" menu appears after a few seconds.
+   - Choose Motor promo > Set up.
+   - Google asks for permission. Choose your account and allow it. If you see "Google hasn't verified
+     this app", choose Advanced, then "Go to ... (unsafe)". It shows this because the script is your own.
+   - If nothing appears afterwards, choose Motor promo > Set up once more.
+   - You now have three new tabs: Handouts, Stock and Staff. Staff holds one access code for head office
+     and one for each of the 24 branches and workgroups.
+
+4. PUT IT ONLINE
+   - In the Apps Script editor, choose Deploy > New deployment.
+   - Click the gear icon and choose Web app.
+   - Execute as: Me
+   - Who has access: Anyone
+     (If your company account does not offer "Anyone", your Google administrator has restricted it.)
+   - Click Deploy and copy the web app link. This is the link you send to branches.
+
+5. TEST, THEN SEND IT OUT
+   - Open the link and sign in with the head office code. Enter some stock for one branch.
+   - Sign out, then sign in with that branch's code. Record a hand-out and check that it appears
+     on the Handouts tab.
+   - Cancel the test entry in the app and delete the test stock movement.
+   - Send each branch the link and only its own code.
+
+
+MANAGING ACCESS CODES (Staff tab)
+   - To see who recorded each item, give each person a row: their name, a unique code of at least
+     6 characters, their branch spelled as in the list, and Yes under Active.
+   - Every Name must be different, because staff can change only entries recorded under their own name.
+   - To stop a code working, change Active to No.
+   - For a head office user, enter ALL as the branch.
+
+WHO CAN DO WHAT
+   - Branch staff record for their own branch only, and edit or cancel only their own entries.
+     They see all branches' totals, but no customer details from other branches.
+   - Head office sees everything, enters stock, and can edit or cancel any entry.
+
+LOOKING AFTER THE RECORDS
+   - Do not share the spreadsheet with branches. It holds customer details and every access code.
+   - Do not rename tabs or move columns. You can filter, chart and copy the data freely.
+   - The app checks for new records every minute, and straight after each save.
+
+CHANGING THE APP LATER
+   - After editing the code, choose Deploy > Manage deployments > Edit (pencil icon) >
+     Version: New version > Deploy. The link stays the same.

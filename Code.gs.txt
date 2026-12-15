@@ -1,0 +1,209 @@
+/**
+ * Motor promo giveaways: server code (Google Apps Script).
+ * Records live in this spreadsheet, on the tabs Handouts, Stock and Staff.
+ * Run "Motor promo > Set up" from the spreadsheet menu once before deploying.
+ */
+const BRANCHES = ['ACCRA HIGHSTREET','ACHIMOTA','AIRPORT','BANCA','BROKER','CANTONMENTS','CORPORATE','DIGITAL UNIT','DIRECT CORPORATE','EAST LEGON','INFORMAL MARKET','INFORMAL MARKET SME','KUMASI','MBROM','NICHE','ODORKOR','PER','RETAIL','SOUTH IND','TAKORADI','TAMALE','TEMA','WEIJA','O & G'];
+const ITEMS = ['airtime','fuel','scratch','duster','keyring','tissue'];
+const ITEM_NAMES = ['Airtime','Fuel coupon','Shopping scratch card','Duster','Key ring','Tissue box'];
+const VALUED = ['airtime','fuel','scratch'];
+const HEAD = 'ALL';   // in the Staff tab, this branch means head office
+
+const HANDOUT_COLS = ['ID','Date','Branch','Customer','Phone','Vehicle','Policy'].concat(ITEM_NAMES,
+  ['Airtime GHS each','Fuel coupon GHS each','Scratch card GHS each','Total GHS','Serials','Recorded by','Recorded at','Status','Cancel reason','Cancelled by','Edited by','Edited at']);
+const STOCK_COLS = ['ID','Date','Branch','Movement'].concat(ITEM_NAMES, ['Note','Entered by','Entered at']);
+const STAFF_COLS = ['Name','Access code','Branch','Active'];
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Motor promo').addItem('Set up', 'setUp').addToUi();
+}
+
+/** Creates any missing tab. Safe to run again: existing records are never touched. */
+function setUp() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  PropertiesService.getScriptProperties().setProperty('SHEET_ID', ss.getId());
+  makeTab_(ss, 'Handouts', HANDOUT_COLS);
+  makeTab_(ss, 'Stock', STOCK_COLS);
+  const staff = makeTab_(ss, 'Staff', STAFF_COLS);
+  if (staff.getLastRow() < 2) {
+    const rows = [['Head office', newCode_(), HEAD, 'Yes']].concat(BRANCHES.map(b => [b + ' staff', newCode_(), b, 'Yes']));
+    staff.getRange(2, 1, rows.length, 4).setValues(rows.map(r => r.map(text_)));
+  }
+}
+
+function makeTab_(ss, name, cols) {
+  let s = ss.getSheetByName(name);
+  if (!s) s = ss.insertSheet(name);
+  if (s.getLastRow() === 0) {
+    s.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
+    s.setFrozenRows(1);
+  }
+  return s;
+}
+
+function newCode_() {
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', hex = Utilities.getUuid().replace(/-/g, '');
+  // Skips the two fixed characters of a UUID by using its first 12 and last 12 digits.
+  const h = hex.slice(0, 12) + hex.slice(20);
+  let out = '';
+  for (let i = 0; i < 8; i++) out += abc[parseInt(h.substr(i * 2, 2), 16) % 32];
+  return out;
+}
+
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index').setTitle('Motor promo giveaways')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+/* ---------- called by the page ---------- */
+
+function signIn(code) {
+  const u = who_(code);
+  return JSON.stringify({ name: u.name, branch: u.branch, head: u.head });
+}
+
+function load(code) {
+  const u = who_(code);
+  const handouts = read_('Handouts').map(handout_).map(r => {
+    if (u.head || r.branch === u.branch) return r;
+    // Other branches' rows go out without customer details, for totals and the repeat-vehicle warning.
+    return { id: r.id, day: r.day, branch: r.branch, reg: r.reg, items: r.items, value: r.value, at: r.at, void: r.void, other: true };
+  });
+  const stock = read_('Stock').map(stock_).filter(s => u.head || s.branch === u.branch);
+  return JSON.stringify({ handouts: handouts, stock: stock });
+}
+
+/** Adds a hand-out, or changes the one with this id. */
+function saveHandout(code, id, d) {
+  const u = who_(code);
+  id = id_(id);
+  return locked_(() => {
+    const sh = tab_('Handouts'), n = find_(sh, id), now = new Date().toISOString();
+    let r;
+    if (n) {
+      r = handout_(sh.getRange(n, 1, 1, HANDOUT_COLS.length).getValues()[0]);
+      if (!u.head && (r.branch !== u.branch || r.by !== u.name)) fail_('Only the person who recorded this, or head office, can change it.');
+      if (r.void) fail_('This hand-out was already cancelled.');
+      r.editedBy = u.name; r.editedAt = now;
+    } else {
+      r = { id: id, branch: branch_(u, d.branch), day: day_(d.day), by: u.name, atText: now };
+    }
+    r.name = str_(d.name, 80); r.phone = str_(d.phone, 20); r.policy = str_(d.policy, 40); r.serials = str_(d.serials, 300);
+    r.reg = str_(d.reg, 20).toUpperCase();
+    if (!r.name || !/[A-Z0-9]/.test(r.reg)) fail_('Enter the customer name and vehicle registration.');
+    r.items = items_(d.items);
+    r.value = {};
+    VALUED.forEach(k => {
+      const v = Number((d.value || {})[k] || 0);
+      if (!isFinite(v) || v < 0) fail_('Enter a valid GHS value.');
+      r.value[k] = r.items[k] ? v : 0;
+    });
+    write_(sh, n, handoutRow_(r));
+  });
+}
+
+function cancelHandout(code, id, why) {
+  const u = who_(code);
+  return locked_(() => {
+    const sh = tab_('Handouts'), n = find_(sh, id_(id));
+    if (!n) fail_('That hand-out no longer exists.');
+    const r = handout_(sh.getRange(n, 1, 1, HANDOUT_COLS.length).getValues()[0]);
+    if (!u.head && (r.branch !== u.branch || r.by !== u.name)) fail_('Only the person who recorded this, or head office, can cancel it.');
+    if (r.void) return;
+    r.void = true; r.voidWhy = str_(why, 120) || 'No reason given'; r.voidBy = u.name;
+    write_(sh, n, handoutRow_(r));
+  });
+}
+
+function saveStock(code, id, d) {
+  const u = who_(code);
+  if (!u.head) fail_('Only head office can enter stock.');
+  id = id_(id);
+  return locked_(() => {
+    const sh = tab_('Stock'), n = find_(sh, id), it = items_(d.items);
+    write_(sh, n, [id, day_(d.day), branch_(u, d.branch), d.kind === 'back' ? 'Returned' : 'Sent'].map(text_)
+      .concat(ITEMS.map(k => it[k]), [str_(d.note, 120), u.name, new Date().toISOString()].map(text_)));
+  });
+}
+
+function deleteStock(code, id) {
+  const u = who_(code);
+  if (!u.head) fail_('Only head office can delete stock.');
+  return locked_(() => { const sh = tab_('Stock'), n = find_(sh, id_(id)); if (n) sh.deleteRow(n); });
+}
+
+/* ---------- helpers ---------- */
+
+function fail_(m) { throw new Error(m); }
+
+/** Finds the active staff member for an access code. Pauses everyone's guesses after 50 wrong codes in 10 minutes. */
+function who_(code) {
+  code = String(code || '').trim().toUpperCase();
+  const s = code.length >= 6 && read_('Staff').find(r => String(r[1]).trim().toUpperCase() === code && /^y/i.test(String(r[3]).trim()));
+  if (s) {
+    const b = String(s[2]).trim().toUpperCase();
+    if (b !== HEAD && BRANCHES.indexOf(b) < 0) fail_('Your branch is not set up correctly. Ask head office to check the Staff tab.');
+    return { name: String(s[0]).trim(), branch: b, head: b === HEAD };
+  }
+  const c = CacheService.getScriptCache(), n = Number(c.get('wrong') || 0) + 1;
+  c.put('wrong', String(n), 600);
+  if (n > 50) Utilities.sleep(5000);
+  fail_('SIGNIN: That access code was not recognised. Check it with head office.');
+}
+
+function book_() {
+  const id = PropertiesService.getScriptProperties().getProperty('SHEET_ID');
+  if (!id) fail_('The app is not set up yet. Run Motor promo > Set up in the spreadsheet.');
+  return SpreadsheetApp.openById(id);
+}
+function tab_(name) { return book_().getSheetByName(name) || fail_('The ' + name + ' tab is missing. Run Motor promo > Set up.'); }
+function read_(name) {
+  const s = tab_(name), n = s.getLastRow();
+  return n < 2 ? [] : s.getRange(2, 1, n - 1, s.getLastColumn()).getValues().filter(r => r[0] !== '');
+}
+function find_(sh, id) {
+  const n = sh.getLastRow();
+  if (n < 2) return 0;
+  const i = sh.getRange(2, 1, n - 1, 1).getValues().findIndex(r => String(r[0]) === id);
+  return i < 0 ? 0 : i + 2;
+}
+function write_(sh, n, row) { sh.getRange(n || sh.getLastRow() + 1, 1, 1, row.length).setValues([row]); SpreadsheetApp.flush(); }
+function locked_(fn) {
+  const l = LockService.getScriptLock();
+  if (!l.tryLock(20000)) fail_('The app is busy. Try again in a few seconds.');
+  try { fn(); return 'ok'; } finally { l.releaseLock(); }
+}
+/** The leading apostrophe keeps phone numbers whole and stops typed text running as a formula. */
+function text_(s) { s = String(s === undefined || s === null ? '' : s); return s ? "'" + s : ''; }
+function str_(s, max) { return String(s === undefined || s === null ? '' : s).trim().slice(0, max); }
+function id_(id) { id = String(id || ''); if (!/^[a-z0-9]{6,40}$/.test(id)) fail_('Reload the page and try again.'); return id; }
+function branch_(u, b) { if (BRANCHES.indexOf(b) < 0 || (!u.head && b !== u.branch)) fail_('You can only record for your own branch.'); return b; }
+function day_(d) {
+  d = String(d || '');
+  if (!/^\d{4}-\d\d-\d\d$/.test(d) || d > Utilities.formatDate(new Date(), 'Africa/Accra', 'yyyy-MM-dd')) fail_('Enter a valid date that is not in the future.');
+  return d;
+}
+function items_(o) {
+  const r = {}; let n = 0;
+  ITEMS.forEach(k => { const q = Number((o || {})[k] || 0); if (!Number.isInteger(q) || q < 0 || q > 1000000) fail_('Enter whole numbers for the items.'); r[k] = q; n += q; });
+  if (!n) fail_('Add at least one item.');
+  return r;
+}
+/** Dates typed straight into the sheet become date cells, so turn them back into yyyy-mm-dd. */
+function dayText_(v) { return v instanceof Date ? Utilities.formatDate(v, book_().getSpreadsheetTimeZone(), 'yyyy-MM-dd') : String(v); }
+function pick_(r, keys, from) { const o = {}; keys.forEach((k, i) => o[k] = Number(r[from + i]) || 0); return o; }
+function handout_(r) {
+  return { id: String(r[0]), day: dayText_(r[1]), branch: String(r[2]), name: String(r[3]), phone: String(r[4]), reg: String(r[5]), policy: String(r[6]),
+    items: pick_(r, ITEMS, 7), value: pick_(r, VALUED, 13), serials: String(r[17]), by: String(r[18]), atText: String(r[19]), at: Date.parse(r[19]) || 0,
+    void: String(r[20]) === 'Cancelled', voidWhy: String(r[21]), voidBy: String(r[22]), editedBy: String(r[23]), editedAt: String(r[24]) };
+}
+function handoutRow_(r) {
+  const total = VALUED.reduce((a, k) => a + r.items[k] * r.value[k], 0);
+  return [r.id, r.day, r.branch, r.name, r.phone, r.reg, r.policy].map(text_)
+    .concat(ITEMS.map(k => r.items[k]), VALUED.map(k => r.value[k]), [total],
+      [r.serials, r.by, r.atText, r.void ? 'Cancelled' : 'Given', r.voidWhy, r.voidBy, r.editedBy, r.editedAt].map(text_));
+}
+function stock_(r) {
+  return { id: String(r[0]), day: dayText_(r[1]), branch: String(r[2]), kind: String(r[3]) === 'Returned' ? 'back' : 'out', items: pick_(r, ITEMS, 4),
+    note: String(r[10]), by: String(r[11]), at: Date.parse(r[12]) || 0 };
+}
